@@ -22,15 +22,23 @@ import {
   boundedViewLimitations,
   boundedViewMessages,
 } from "./analysisViewCoverage.js";
-import { invalidAnalysisView } from "./analysisViewErrors.js";
+import {
+  ANALYSIS_VIEW_PAGE_BYTES,
+  analysisViewPageTooLarge,
+  invalidAnalysisView,
+} from "./analysisViewErrors.js";
 import {
   createReportProjector,
   type AnalysisViewParent,
 } from "./analysisViewParent.js";
 import type { SummaryAnalysisView } from "./analysisViewShape.js";
 import {
-  analysisTextPage,
+  viewPageBytesWithDigest,
+  WIDEST_VIEW_PAGE_COVERAGE,
+} from "./analysisViewPageBudget.js";
+import {
   analysisTextPageItemSchema,
+  byteBoundedAnalysisTextPage,
 } from "./analysisViewText.js";
 import { filterSet } from "./selectViewRows.js";
 
@@ -348,22 +356,52 @@ export const projectBatchDecompileView = createReportProjector(
       return pseudocodeRefusal(
         `Item ${String(view.index)} has status ${item.status} and no pseudocode; read its reason or error and limitations through the items collection.`,
       );
-    const page = analysisTextPage(item.pseudocode, view.offset, view.limit);
-    if (!page.ok) return page;
-    return ok({
+    const base = {
       kind: "batch-decompile" as const,
       view,
       ...shared,
       ...context,
-      item: {
-        index: view.index,
-        address: item.address,
-        procedure: item.procedure,
-        pseudocode_code_units: item.pseudocode.length,
-        ...page.value.item,
+    };
+    const identity = {
+      index: view.index,
+      address: item.address,
+      procedure: item.procedure,
+      pseudocode_code_units: item.pseudocode.length,
+    };
+    const page = byteBoundedAnalysisTextPage(
+      item.pseudocode,
+      view,
+      {
+        ...base,
+        item: {
+          ...identity,
+          text: "",
+          unit: "utf16-code-units" as const,
+        },
+        coverage: WIDEST_VIEW_PAGE_COVERAGE,
       },
+      "Pseudocode",
+    );
+    if (!page.ok) return page;
+    const result = {
+      ...base,
+      item: { ...identity, ...page.value.item },
       coverage: page.value.coverage,
-    });
+    };
+    if (
+      result.item.text.length <= 2 &&
+      viewPageBytesWithDigest(result) > ANALYSIS_VIEW_PAGE_BYTES
+    )
+      return analysisViewPageTooLarge(
+        parent.evidenceId,
+        "The batch pseudocode metadata and minimum text page exceed the analysis-view byte allowance.",
+        {
+          collection: view.collection,
+          narrowing:
+            "Read or export the parent Evidence to recover the complete pseudocode and procedure identity.",
+        },
+      );
+    return ok(result);
   },
 );
 const deliveredPageSchema = z.looseObject({
